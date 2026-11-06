@@ -13,7 +13,103 @@
 
 namespace mlibc {
 
+namespace {
+
+// Forwards a driver-specific DRM ioctl (DRM_COMMAND_BASE <= _IOC_NR < DRM_COMMAND_END).
+// mlibc does not know the argument layout; the driver requests copies of memory referenced
+// by the argument via DrmDriverIoctlStep messages (see fs.bragi).
+int ioctl_drm_driver(unsigned long request, void *arg, int *result, HelHandle handle)
+    CAP_REQUIRES(sysdepAllocatorCapability) {
+	managarm::fs::IoctlRequest<SysdepsAllocator> ioctl_req(getSysdepsAllocator());
+	managarm::fs::DrmDriverIoctlRequest<SysdepsAllocator> req(getSysdepsAllocator());
+	uint32_t arg_size = _IOC_SIZE(request);
+	req.set_command(request);
+	req.set_arg_size(arg_size);
+
+	helix::UniqueDescriptor conversation;
+	if (arg_size) {
+		auto [offer, send_ioctl_req, send_req, send_arg] = exchangeMsgsSync(
+		    handle,
+		    helix_ng::offer(
+		        helix_ng::want_lane,
+		        helix_ng::sendBragiHeadOnly(ioctl_req, getSysdepsAllocator()),
+		        helix_ng::sendBragiHeadOnly(req, getSysdepsAllocator()),
+		        helix_ng::sendBuffer(arg, arg_size)
+		    )
+		);
+		HEL_CHECK(offer.error());
+		conversation = offer.descriptor();
+		// Servers that do not support driver ioctls dismiss the conversation.
+		if (send_ioctl_req.error() || send_req.error() || send_arg.error())
+			return EINVAL;
+	} else {
+		auto [offer, send_ioctl_req, send_req] = exchangeMsgsSync(
+		    handle,
+		    helix_ng::offer(
+		        helix_ng::want_lane,
+		        helix_ng::sendBragiHeadOnly(ioctl_req, getSysdepsAllocator()),
+		        helix_ng::sendBragiHeadOnly(req, getSysdepsAllocator())
+		    )
+		);
+		HEL_CHECK(offer.error());
+		conversation = offer.descriptor();
+		if (send_ioctl_req.error() || send_req.error())
+			return EINVAL;
+	}
+
+	while (true) {
+		auto [recv_step] = exchangeMsgsSync(conversation.getHandle(), helix_ng::recvInline());
+		if (recv_step.error())
+			return EINVAL;
+
+		managarm::fs::DrmDriverIoctlStep<SysdepsAllocator> step(getSysdepsAllocator());
+		step.ParseFromArray(recv_step.data(), recv_step.length());
+		recv_step.reset();
+
+		// TODO: Return EFAULT instead of crashing on invalid pointers.
+		switch (step.action()) {
+			case managarm::fs::DrmDriverIoctlAction::COPY_IN: {
+				auto [send_data] = exchangeMsgsSync(
+				    conversation.getHandle(),
+				    helix_ng::sendBuffer(
+				        reinterpret_cast<const void *>(step.address()), step.length()
+				    )
+				);
+				HEL_CHECK(send_data.error());
+				break;
+			}
+			case managarm::fs::DrmDriverIoctlAction::COPY_OUT: {
+				auto [recv_data] = exchangeMsgsSync(
+				    conversation.getHandle(),
+				    helix_ng::recvBuffer(reinterpret_cast<void *>(step.address()), step.length())
+				);
+				HEL_CHECK(recv_data.error());
+				break;
+			}
+			case managarm::fs::DrmDriverIoctlAction::DONE: {
+				if (arg_size) {
+					auto [recv_arg] = exchangeMsgsSync(
+					    conversation.getHandle(), helix_ng::recvBuffer(arg, arg_size)
+					);
+					HEL_CHECK(recv_arg.error());
+				}
+				*result = 0;
+				return step.error();
+			}
+			default:
+				mlibc::infoLogger() << "mlibc: Unexpected DrmDriverIoctlStep action "
+				                    << (int)step.action() << frg::endlog;
+				return EIO;
+		}
+	}
+}
+
+} // namespace
+
 int ioctl_drm(int fd, unsigned long request, void *arg, int *result, HelHandle handle) CAP_REQUIRES(sysdepAllocatorCapability) {
+	if (_IOC_NR(request) >= DRM_COMMAND_BASE && _IOC_NR(request) < DRM_COMMAND_END)
+		return ioctl_drm_driver(request, arg, result, handle);
+
 	managarm::fs::IoctlRequest<SysdepsAllocator> ioctl_req(getSysdepsAllocator());
 
 	switch (request) {
