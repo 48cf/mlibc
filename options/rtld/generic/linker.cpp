@@ -1702,10 +1702,24 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, LookupName &na
 				+ hash_table->bloomSize * sizeof(elf_addr)
 				+ hash_table->nBuckets * sizeof(uint32_t));
 
-		// TODO: Use the bloom filter.
+		auto hash = name.gnuHash();
+
+		// Consult the bloom filter first: it rules out most objects that do not define
+		// the symbol without touching the buckets or the chains.
+		// Each hash sets two bits (one indexed by the hash, one by the hash shifted by bloomShift)
+		// in a word of elf_addr size.
+		if(hash_table->bloomSize) {
+			auto bloom = reinterpret_cast<const elf_addr *>(object->baseAddress
+					+ object->hashTableOffset + sizeof(GnuHashTableHeader));
+			constexpr uint32_t bloomBits = sizeof(elf_addr) * 8;
+			auto word = bloom[(hash / bloomBits) % hash_table->bloomSize];
+			elf_addr mask = (elf_addr{1} << (hash % bloomBits))
+					| (elf_addr{1} << ((hash >> hash_table->bloomShift) % bloomBits));
+			if((word & mask) != mask)
+				return frg::optional<ObjectSymbol>{};
+		}
 
 		// The symbols of a given bucket are contiguous in the table.
-		auto hash = name.gnuHash();
 		auto index = buckets[hash % hash_table->nBuckets];
 
 		if(!index)
