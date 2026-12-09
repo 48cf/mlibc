@@ -37,6 +37,11 @@ struct ShardedSlabPolicy : ShardedSlabBasePolicy {
 	using mutex_type = FutexLock;
 
 	static constexpr bool support_overaligned = true;
+
+	// Keep freed large allocations mapped for reuse instead of unmapping them right away;
+	// see frg::sharded_slab::large_cache_policy. These limits apply per thread.
+	static constexpr size_t large_cache_slots = 8;
+	static constexpr size_t large_cache_bytes = size_t{32} << 20;
 };
 
 #if !MLIBC_DEBUG_ALLOCATOR
