@@ -405,6 +405,42 @@ private:
 	const elf_sym *_symbol;
 };
 
+// A symbol name together with its ELF hashes. The hashes are computed lazily and at most once,
+// such that a lookup that visits many objects hashes the name only once.
+struct LookupName {
+	explicit LookupName(frg::string_view name)
+	: _name{name} { }
+
+	frg::string_view name() const {
+		return _name;
+	}
+
+	uint32_t gnuHash() {
+		if(!_haveGnuHash) {
+			_gnuHash = ::gnuHash(_name);
+			_haveGnuHash = true;
+		}
+		return _gnuHash;
+	}
+
+	uint32_t sysvHash() {
+		if(!_haveSysvHash) {
+			_sysvHash = elf64Hash(_name);
+			_haveSysvHash = true;
+		}
+		return _sysvHash;
+	}
+
+private:
+	frg::string_view _name;
+	uint32_t _gnuHash = 0;
+	uint32_t _sysvHash = 0;
+	bool _haveGnuHash = false;
+	bool _haveSysvHash = false;
+};
+
+frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, LookupName &name,
+		frg::optional<SymbolVersion> version);
 frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_view string,
 		frg::optional<SymbolVersion> version);
 

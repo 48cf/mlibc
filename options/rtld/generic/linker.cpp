@@ -1624,8 +1624,15 @@ uint32_t gnuHash(frg::string_view string) {
 // TODO: move this to some namespace or class?
 frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_view string,
 		frg::optional<SymbolVersion> version) {
+	LookupName name{string};
+	return resolveInObject(object, name, version);
+}
+
+frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, LookupName &name,
+		frg::optional<SymbolVersion> version) {
 	if (!object->dynamic)
 		return frg::optional<ObjectSymbol>{};
+	auto string = name.name();
 
 	// Checks if the symbol can be used to satisfy the dependency.
 	auto eligible = [&] (ObjectSymbol cand) {
@@ -1670,7 +1677,7 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
 	} else if (object->hashStyle == HashStyle::systemV) {
 		auto hash_table = (Elf64_Word *)(object->baseAddress + object->hashTableOffset);
 		Elf64_Word num_buckets = hash_table[0];
-		auto bucket = elf64Hash(string) % num_buckets;
+		auto bucket = name.sysvHash() % num_buckets;
 
 		auto index = hash_table[2 + bucket];
 		while(index != 0) {
@@ -1698,7 +1705,7 @@ frg::optional<ObjectSymbol> resolveInObject(SharedObject *object, frg::string_vi
 		// TODO: Use the bloom filter.
 
 		// The symbols of a given bucket are contiguous in the table.
-		auto hash = gnuHash(string);
+		auto hash = name.gnuHash();
 		auto index = buckets[hash % hash_table->nBuckets];
 
 		if(!index)
@@ -1735,11 +1742,12 @@ frg::optional<ObjectSymbol> Scope::_resolveNext(frg::string_view string,
 		return frg::optional<ObjectSymbol>();
 	}
 
+	LookupName name{string};
 	for (i = i + 1; i < _objects.size(); i++) {
 		if(_objects[i]->isMainObject)
 			continue;
 
-		frg::optional<ObjectSymbol> p = resolveInObject(_objects[i], string, version);
+		frg::optional<ObjectSymbol> p = resolveInObject(_objects[i], name, version);
 		if(p)
 			return p;
 	}
@@ -1783,6 +1791,8 @@ frg::optional<ObjectSymbol> Scope::resolveGlobalOrLocalNext(Scope &globalScope,
 frg::optional<ObjectSymbol> Scope::resolveSymbol(frg::string_view string,
 		uint64_t skipRts, ResolveFlags flags,
 		frg::optional<SymbolVersion> version) {
+	// Hash the name once for all objects in the scope.
+	LookupName name{string};
 	for (auto object : _objects) {
 		if(object->dynamic == nullptr)
 			continue;
@@ -1799,7 +1809,7 @@ frg::optional<ObjectSymbol> Scope::resolveSymbol(frg::string_view string,
 				continue;
 		}
 
-		frg::optional<ObjectSymbol> p = resolveInObject(object, string, version);
+		frg::optional<ObjectSymbol> p = resolveInObject(object, name, version);
 		if(p)
 			return p;
 	}
